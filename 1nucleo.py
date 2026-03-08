@@ -8,6 +8,7 @@ LAUNCHER - Importa y ejecuta los módulos de GitHub
 import os
 import sys
 import importlib.util
+import subprocess
 
 # Colores para terminal
 class Colores:
@@ -32,6 +33,31 @@ def print_header(texto):
     print_color("\n" + "=" * 70, Colores.CIAN, True)
     print_color(f"🚀 {texto}", Colores.CIAN, True)
     print_color("=" * 70, Colores.CIAN, True)
+
+def print_step(numero, texto):
+    """Imprime un paso del proceso"""
+    print_color(f"\n📌 {numero}: {texto}", Colores.AMARILLO, True)
+    print_color("-" * 50, Colores.AMARILLO)
+
+def ejecutar_comando(comando, capturar_salida=False, shell=True, mostrar_error=True):
+    """Ejecuta un comando y maneja errores"""
+    try:
+        if capturar_salida:
+            resultado = subprocess.run(comando, shell=shell, capture_output=True, text=True)
+            return resultado.stdout.strip(), resultado.stderr.strip(), resultado.returncode
+        else:
+            print_color(f"⚙️  Ejecutando: {comando}", Colores.AZUL)
+            resultado = subprocess.run(comando, shell=shell)
+            if resultado.returncode == 0:
+                print_color("✅ Comando ejecutado correctamente", Colores.VERDE)
+            else:
+                if mostrar_error:
+                    print_color(f"❌ Error ejecutando comando (código: {resultado.returncode})", Colores.ROJO)
+            return resultado.returncode == 0
+    except Exception as e:
+        if mostrar_error:
+            print_color(f"❌ Error ejecutando comando: {e}", Colores.ROJO)
+        return False if not capturar_salida else ("", str(e), 1)
 
 def importar_modulo(ruta_modulo, nombre_modulo):
     """Importa un módulo desde una ruta específica"""
@@ -64,14 +90,81 @@ def preguntar_instalar_git():
     respuesta = input(f"\n{Colores.NEGRITA}👉 ¿Instalar/Actualizar Git y GitHub CLI? (s/n): {Colores.RESET}").strip().lower()
     return respuesta in ['s', 'si', 'sí', 'y', 'yes']
 
+def verificar_y_corregir_remote():
+    """Verifica y corrige problemas con el remote origin"""
+    print_step("🔄", "VERIFICANDO CONFIGURACIÓN REMOTE")
+    
+    # Verificar remotos existentes
+    stdout, _, code = ejecutar_comando("git remote -v", capturar_salida=True)
+    
+    if "origin" in stdout:
+        print_color("⚠️  Ya existe un remote 'origin' configurado:", Colores.AMARILLO)
+        print_color(f"   {stdout}", Colores.CIAN)
+        
+        print_color("\n📋 OPCIONES:", Colores.AMARILLO)
+        print_color("   1. Mantener el remote existente", Colores.VERDE)
+        print_color("   2. Eliminar y crear uno nuevo", Colores.ROJO)
+        print_color("   3. Forzar actualización del remote", Colores.AZUL)
+        
+        opcion = input(f"\n{Colores.NEGRITA}👉 Elige opción (1-3): {Colores.RESET}").strip()
+        
+        if opcion == "1":
+            print_color("✅ Manteniendo remote existente", Colores.VERDE)
+            return True
+        elif opcion == "2":
+            print_color("\n⚙️  Eliminando remote origin...", Colores.AZUL)
+            ejecutar_comando("git remote remove origin")
+            print_color("✅ Remote eliminado", Colores.VERDE)
+            
+            # Crear nuevo remote
+            url_repo = input(f"\n{Colores.NEGRITA}📝 URL del repositorio GitHub: {Colores.RESET}").strip()
+            if url_repo:
+                ejecutar_comando(f"git remote add origin {url_repo}")
+                print_color("✅ Nuevo remote configurado", Colores.VERDE)
+            return True
+        elif opcion == "3":
+            print_color("\n⚙️  Forzando actualización...", Colores.AZUL)
+            # Obtener URL del remote actual
+            url_actual = stdout.split("origin")[1].strip().split()[0]
+            ejecutar_comando("git remote remove origin")
+            ejecutar_comando(f"git remote add origin {url_actual}")
+            print_color("✅ Remote actualizado", Colores.VERDE)
+            return True
+    else:
+        print_color("✅ No hay remote 'origin' configurado", Colores.VERDE)
+        return True
+
 def ejecutar_github_automatizado(modulo):
     """Ejecuta la función principal del módulo github_automatizado"""
     print_color("\n📤 EJECUTANDO ASISTENTE PARA GITHUB", Colores.MAGENTA, True)
     
     try:
+        # Verificar y corregir remote antes de ejecutar
+        verificar_y_corregir_remote()
+        
         # El módulo tiene una función main()
         if hasattr(modulo, 'main'):
+            # Parchear temporalmente la función de creación de repo
+            if hasattr(modulo, 'crear_repositorio_github'):
+                original_crear = modulo.crear_repositorio_github
+                
+                def crear_repo_parcheado():
+                    print_color("\n⚠️  Usando remote existente en lugar de crear nuevo", Colores.AMARILLO)
+                    # Hacer push al remote existente
+                    rama_actual, _, _ = ejecutar_comando("git branch --show-current", capturar_salida=True)
+                    if not rama_actual:
+                        rama_actual = "master"
+                    ejecutar_comando(f"git push -u origin {rama_actual}")
+                    return True
+                
+                # Reemplazar temporalmente la función
+                modulo.crear_repositorio_github = crear_repo_parcheado
+                
             modulo.main()
+            
+            # Restaurar función original (aunque ya no es necesario)
+            if hasattr(modulo, 'crear_repositorio_github'):
+                modulo.crear_repositorio_github = original_crear
         else:
             # Buscar alguna función principal
             for nombre in dir(modulo):
